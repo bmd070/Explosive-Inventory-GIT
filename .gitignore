@@ -1,0 +1,23 @@
+# Папки сборки и кэша Gradle
+.gradle/
+build/
+out/
+
+# Тестовые запуски клиента и сервера (миры, логи, моды)
+run/
+runs/
+
+# Настройки IntelliJ IDEA и других IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# Временные файлы и логи
+*.log
+hs_err_pid*
+replay_pid*
