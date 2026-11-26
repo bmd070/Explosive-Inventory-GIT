@@ -2,9 +2,9 @@
 RU/EN  
 Этот мод - это аддон к моей библиотеке Explosive API / This mod is an add‑on to my Explosive API library.  
 Все взрывоопасные вещи, которые будут у вас в инвентаре или сундуке, теперь взрываются))) / All explosive items you have in your inventory or chest will now explode :)  
-Пример взрыва до 33 блоков / An example of an explosion up to 33 blocks:  
+Пример взрыва до 33 G силы / An example of an explosion up to 33 G power:  
 <img width="640" height="360" alt="2026-11-24 23-10-45_1" src="https://github.com/user-attachments/assets/399643ef-c0ed-417a-981e-dbd6258ac882" />  
-Более, чем 32 блока / More than 32 blocks:  
+Более, чем 32 G силы / More than 32 G power:  
 <img width="640" height="360" alt="2026-11-24 23-10-45" src="https://github.com/user-attachments/assets/9f794e6e-fd86-4a10-8635-bfa59c029033" />  
 Максисальный радиус взрыва можно настроить в конфигах (по умолчанию он 500) / The maximum explosion radius can be configured in the configs (by default, it is 500).  
 Не ставьте радиус больше тыщи, пж / Pls don’t set the radius to more than a thousand.  
