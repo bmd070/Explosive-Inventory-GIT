@@ -11,7 +11,7 @@ Even though logically, to adapt it for Minecraft, the original radius should be 
 <img width="1920" height="1080" alt="2026-11-14_19 17 56" src="https://github.com/user-attachments/assets/684aaf67-0c56-484b-a855-34d675106e6a" />  
 Have fun!
 # Русский  
-Этот мод - это аддон к моей библиотеке ExplosiveAPI  
+Этот мод - это аддон к моей библиотеке ExplosiveAPI.  
 Все взрывоопасные вещи, которые будут у вас в инвентаре или сундуке, теперь взрываются)))  
 Пример взрыва до 33 G силы:  
 <img width="640" height="360" alt="2026-11-24 23-10-45_1" src="https://github.com/user-attachments/assets/399643ef-c0ed-417a-981e-dbd6258ac882" />  
