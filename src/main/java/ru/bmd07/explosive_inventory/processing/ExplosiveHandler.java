@@ -2,29 +2,29 @@ package ru.bmd07.explosive_inventory.processing;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.Container;
+import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.BaseFireBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.IItemHandlerModifiable;
+import org.jetbrains.annotations.Nullable;
 import ru.bmd07.explosive_api.internal.GunpowderCounter;
 import ru.bmd07.explosive_inventory.Config;
 import ru.bmd07.explosive_inventory.Explosive_inventory;
 
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 
 @EventBusSubscriber(modid = Explosive_inventory.MODID)
 public class ExplosiveHandler {
@@ -43,44 +43,26 @@ public class ExplosiveHandler {
 
         if (entity.getPersistentData().getBoolean("MyModTriggered")) return;
 
-        int gPower = 0;
-        Map<ResourceLocation, Integer> explosiveMap = GunpowderCounter.getPowerCache();
-
-        IItemHandler itemHandler = entity.getCapability(Capabilities.ItemHandler.ENTITY, null);
-        if (itemHandler != null) {
-            for (int i = 0; i < itemHandler.getSlots(); i++) {
-                ItemStack stack = itemHandler.getStackInSlot(i);
-                if (!stack.isEmpty()) {
-                    ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-                    int power = explosiveMap.getOrDefault(id, 0);
-                    if (power > 0) {
-                        gPower += power * stack.getCount();
-                        itemHandler.extractItem(i, stack.getCount(), false);
-                    }
-                }
-            }
-        }
-        else if (entity instanceof LivingEntity living) {
-            for (EquipmentSlot slot : EquipmentSlot.values()) {
-                ItemStack stack = living.getItemBySlot(slot);
-                if (!stack.isEmpty()) {
-                    ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-                    int power = explosiveMap.getOrDefault(id, 0);
-                    if (power > 0) {
-                        gPower += power * stack.getCount();
-                        living.setItemSlot(slot, ItemStack.EMPTY);
-                    }
-                }
-            }
+        IItemHandler handler = entity.getCapability(Capabilities.ItemHandler.ENTITY, null);
+        if (handler == null && entity instanceof LivingEntity living) {
+            handler = new net.neoforged.neoforge.items.wrapper.CombinedInvWrapper(
+                    new net.neoforged.neoforge.items.wrapper.EntityHandsInvWrapper(living),
+                    new net.neoforged.neoforge.items.wrapper.EntityArmorInvWrapper(living)
+            );
         }
 
-        if (gPower > 0) {
-            entity.getPersistentData().putBoolean("MyModTriggered", true);
-
-            float radius = Math.min(gPower, Config.maxRadius);
-
-            entity.invulnerableTime = 0;
-            MadExplosion.explode(serverLevel, entity, entity.blockPosition(), radius);
+        if (handler != null) {
+            detonateInventory(
+                    serverLevel,
+                    handler,
+                    entity.blockPosition(),
+                    entity.position(),
+                    entity,
+                    () -> {
+                        entity.getPersistentData().putBoolean("MyModTriggered", true);
+                        entity.invulnerableTime = 0;
+                    }
+            );
         }
     }
 
@@ -97,51 +79,76 @@ public class ExplosiveHandler {
 
         for (Direction dir : Direction.values()) {
             BlockPos neighborPos = firePos.relative(dir);
-            BlockState neighborState = serverLevel.getBlockState(neighborPos);
-            BlockEntity be = serverLevel.getBlockEntity(neighborPos);
+            IItemHandler handler = serverLevel.getCapability(Capabilities.ItemHandler.BLOCK, neighborPos, null);
 
-            Container container = null;
+            if (handler != null) {
+                detonateInventory(
+                        serverLevel,
+                        handler,
+                        neighborPos,
+                        Vec3.atCenterOf(neighborPos),
+                        null,
+                        () -> {
+                            BlockState neighborState = serverLevel.getBlockState(neighborPos);
+                            serverLevel.removeBlock(neighborPos, false);
 
-            if (neighborState.getBlock() instanceof net.minecraft.world.level.block.ChestBlock chestBlock) {
-                container = net.minecraft.world.level.block.ChestBlock.getContainer(
-                        chestBlock, neighborState, serverLevel, neighborPos, true
+                            if (neighborState.hasProperty(net.minecraft.world.level.block.ChestBlock.TYPE)) {
+                                var chestType = neighborState.getValue(net.minecraft.world.level.block.ChestBlock.TYPE);
+                                if (chestType != net.minecraft.world.level.block.state.properties.ChestType.SINGLE) {
+                                    Direction connectedDir = net.minecraft.world.level.block.ChestBlock.getConnectedDirection(neighborState);
+                                    serverLevel.removeBlock(neighborPos.relative(connectedDir), false);
+                                }
+                            }
+                        }
                 );
-            }
-            else if (be instanceof Container c) {
-                container = c;
-            }
-
-            if (container != null) {
-                int gPower = 0;
-                Map<ResourceLocation, Integer> explosiveMap = GunpowderCounter.getPowerCache();
-
-                for (int i = 0; i < container.getContainerSize(); i++) {
-                    ItemStack stack = container.getItem(i);
-                    if (!stack.isEmpty()) {
-                        ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-                        int power = explosiveMap.getOrDefault(id, 0);
-                        if (power > 0) {
-                            gPower += power * stack.getCount();
-                            container.setItem(i, ItemStack.EMPTY);
-                        }
-                    }
-                }
-
-                if (gPower > 0) {
-                    serverLevel.removeBlock(neighborPos, false);
-
-                    if (neighborState.hasProperty(net.minecraft.world.level.block.ChestBlock.TYPE)) {
-                        var chestType = neighborState.getValue(net.minecraft.world.level.block.ChestBlock.TYPE);
-                        if (chestType != net.minecraft.world.level.block.state.properties.ChestType.SINGLE) {
-                            Direction connectedDir = net.minecraft.world.level.block.ChestBlock.getConnectedDirection(neighborState);
-                            serverLevel.removeBlock(neighborPos.relative(connectedDir), false);
-                        }
-                    }
-
-                    float radius = Math.min(gPower, Config.maxRadius);
-                    MadExplosion.explode(serverLevel, null, neighborPos, radius);
-                }
             }
         }
     }
+
+    private static void detonateInventory(
+            ServerLevel level,
+            IItemHandler handler,
+            BlockPos explosionPos,
+            Vec3 dropPos,
+            @Nullable Entity sourceEntity,
+            Runnable onBeforeExplode
+    ) {
+        int gPower = 0;
+        List<ItemStack> itemsToDrop = new ArrayList<>();
+
+        for (int i = 0; i < handler.getSlots(); i++) {
+            ItemStack stack = handler.getStackInSlot(i);
+            if (!stack.isEmpty()) {
+                int power = GunpowderCounter.getExplosivePowerFromItem(stack);
+                if (power > 0) {
+                    gPower += power * stack.getCount();
+                } else {
+                    itemsToDrop.add(stack.copy());
+                }
+            }
+        }
+
+        if (gPower <= 0) return;
+
+        for (int i = 0; i < handler.getSlots(); i++) {
+            ItemStack stack = handler.getStackInSlot(i);
+            if (!stack.isEmpty()) {
+                if (handler instanceof IItemHandlerModifiable modifiable) {
+                    modifiable.setStackInSlot(i, ItemStack.EMPTY);
+                } else {
+                    handler.extractItem(i, stack.getCount(), false);
+                }
+            }
+        }
+
+        onBeforeExplode.run();
+
+        float radius = Math.min(gPower, Config.maxRadius);
+        MadExplosion.explode(level, sourceEntity, explosionPos, radius);
+
+        for (ItemStack dropStack : itemsToDrop) {
+            Containers.dropItemStack(level, dropPos.x, dropPos.y, dropPos.z, dropStack);
+        }
+    }
+
 }
