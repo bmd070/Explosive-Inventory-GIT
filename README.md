@@ -1,4 +1,4 @@
-#Explosive-Inventory-GIT
+# Explosive-Inventory-GIT
 # English
 This mod is an add‑on to my ExplosiveAPI library.  
 All explosive items you have in your inventory or chest will now explode :)  
