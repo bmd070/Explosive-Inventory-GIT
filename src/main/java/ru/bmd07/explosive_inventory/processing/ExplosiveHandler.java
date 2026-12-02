@@ -4,10 +4,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -20,7 +21,6 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.IItemHandlerModifiable;
 import org.jetbrains.annotations.Nullable;
 import ru.bmd07.explosive_api.internal.GunpowderCounter;
-import ru.bmd07.explosive_inventory.Config;
 import ru.bmd07.explosive_inventory.Explosive_inventory;
 
 import java.util.ArrayList;
@@ -130,9 +130,16 @@ public class ExplosiveHandler {
 
         if (gPower <= 0) return;
 
+        boolean isPlayer = sourceEntity instanceof Player;
+        boolean keepPlayerItems = isPlayer && level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
+
         for (int i = 0; i < handler.getSlots(); i++) {
             ItemStack stack = handler.getStackInSlot(i);
             if (!stack.isEmpty()) {
+                if (keepPlayerItems && GunpowderCounter.getExplosivePowerFromItem(stack) <= 0) {
+                    continue;
+                }
+
                 if (handler instanceof IItemHandlerModifiable modifiable) {
                     modifiable.setStackInSlot(i, ItemStack.EMPTY);
                 } else {
@@ -143,12 +150,9 @@ public class ExplosiveHandler {
 
         onBeforeExplode.run();
 
-        float radius = Math.min(gPower, Config.maxRadius);
-        MadExplosion.explode(level, sourceEntity, explosionPos, radius);
+        float radius = gPower;
 
-        for (ItemStack dropStack : itemsToDrop) {
-            Containers.dropItemStack(level, dropPos.x, dropPos.y, dropPos.z, dropStack);
-        }
+        List<ItemStack> dropsToPass = keepPlayerItems ? List.of() : itemsToDrop;
+        MadExplosion.explode(level, sourceEntity, explosionPos, radius, dropsToPass, dropPos);
     }
-
 }
