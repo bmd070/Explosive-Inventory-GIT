@@ -67,7 +67,7 @@ public class MadExplosion {
                     vanillaPower,
                     Level.ExplosionInteraction.TNT
             );
-            if (source instanceof Player && source.distanceToSqr(x, y, z) <= 4.0) {
+            if (source != null && source.distanceToSqr(x, y, z) <= 4.0) {
                 source.invulnerableTime = 0;
                 source.hurt(level.damageSources().explosion(null, null), exactRadius * 2.0f);
             }
