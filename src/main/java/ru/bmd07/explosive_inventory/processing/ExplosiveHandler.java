@@ -18,9 +18,9 @@ import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.IItemHandlerModifiable;
 import org.jetbrains.annotations.Nullable;
 import ru.bmd07.explosive_api.internal.GunpowderCounter;
+import ru.bmd07.explosive_inventory.Config;
 import ru.bmd07.explosive_inventory.Explosive_inventory;
 
 import java.util.ArrayList;
@@ -113,46 +113,48 @@ public class ExplosiveHandler {
             @Nullable Entity sourceEntity,
             Runnable onBeforeExplode
     ) {
-        int gPower = 0;
+        boolean isPlayer = sourceEntity instanceof Player;
+        boolean keepPlayerItems = isPlayer && level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
+        Player player = isPlayer ? (Player) sourceEntity : null;
+
+        boolean blocked = isPlayer && (player.isSpectator() || player.isCreative() || !player.mayBuild());
+
+        if (blocked) return;
+
+        double gPower = 0;
         List<ItemStack> itemsToDrop = new ArrayList<>();
 
         for (int i = 0; i < handler.getSlots(); i++) {
             ItemStack stack = handler.getStackInSlot(i);
             if (!stack.isEmpty()) {
-                int power = GunpowderCounter.getExplosivePowerFromItem(stack);
+                ItemStack simulatedExtract = handler.extractItem(i, stack.getCount(), true);
+                if (simulatedExtract.isEmpty()) {
+                    continue;
+                }
+
+                double power = GunpowderCounter.getExplosivePower(simulatedExtract);
                 if (power > 0) {
-                    gPower += power * stack.getCount();
-                } else {
-                    itemsToDrop.add(stack.copy());
+                    gPower += power * simulatedExtract.getCount();
+                } else if (!keepPlayerItems) {
+                    itemsToDrop.add(simulatedExtract.copy());
                 }
             }
         }
 
-        if (gPower <= 0) return;
-
-        boolean isPlayer = sourceEntity instanceof Player;
-        boolean keepPlayerItems = isPlayer && level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
+        if (gPower <= Config.minG) return;
 
         for (int i = 0; i < handler.getSlots(); i++) {
             ItemStack stack = handler.getStackInSlot(i);
-            if (!stack.isEmpty()) {
-                if (keepPlayerItems && GunpowderCounter.getExplosivePowerFromItem(stack) <= 0) {
-                    continue;
-                }
-
-                if (handler instanceof IItemHandlerModifiable modifiable) {
-                    modifiable.setStackInSlot(i, ItemStack.EMPTY);
-                } else {
-                    handler.extractItem(i, stack.getCount(), false);
-                }
+            if (!stack.isEmpty() && GunpowderCounter.getExplosivePower(stack) > 0) {
+                handler.extractItem(i, stack.getCount(), false);
             }
         }
 
         onBeforeExplode.run();
 
-        float radius = gPower;
+        float volume = (float) gPower;
 
         List<ItemStack> dropsToPass = keepPlayerItems ? List.of() : itemsToDrop;
-        MadExplosion.explode(level, sourceEntity, explosionPos, radius, dropsToPass, dropPos);
+        MadExplosion.explode(level, sourceEntity, explosionPos, volume, dropsToPass, dropPos);
     }
 }

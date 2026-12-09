@@ -3,15 +3,17 @@ package ru.bmd07.explosive_inventory.processing;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Position;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
+import net.minecraft.server.level.*;
 import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -23,11 +25,14 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.loot.LootParams;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.jetbrains.annotations.Nullable;
@@ -38,6 +43,10 @@ import java.util.*;
 
 @EventBusSubscriber(modid = Explosive_inventory.MODID)
 public class MadExplosion {
+    private static final TicketType<ChunkPos> CRATER_LIGHT_TICKET = TicketType.create(
+            "crater_light", Comparator.comparingLong(ChunkPos::toLong)
+    );
+
     private static final Queue<CraterTask> TASKS = new ArrayDeque<>();
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
 
@@ -47,20 +56,20 @@ public class MadExplosion {
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float radius,
+            float volume,
             List<ItemStack> initialDrops,
             Vec3 dropPos
     ) {
-        if (radius <= 0) return;
+        if (volume < 1) return;
 
         double x = center.getX() + 0.5;
         double y = center.getY() + 0.5;
         double z = center.getZ() + 0.5;
 
-        float exactRadius = Math.min((float) (0.62 * Math.cbrt(radius * 10.0)), Config.maxRadius);
+        float radius = Math.min((float) (0.62 * Math.cbrt(volume * 10.0)), Config.maxRadius);
 
-        if (exactRadius <= VANILLA_MAX_RADIUS) {
-            float vanillaPower = Math.max(0.8f, exactRadius * 0.45f);
+        if (radius <= VANILLA_MAX_RADIUS) {
+            float vanillaPower = Math.max(0.8f, radius * 0.45f);
             level.explode(
                     source,
                     x, y, z,
@@ -69,7 +78,7 @@ public class MadExplosion {
             );
             if (source != null && source.distanceToSqr(x, y, z) <= 4.0) {
                 source.invulnerableTime = 0;
-                source.hurt(level.damageSources().explosion(null, null), exactRadius * 2.0f);
+                source.hurt(level.damageSources().explosion(null, null), radius * 2.0f);
             }
             for (ItemStack stack : initialDrops) {
                 Containers.dropItemStack(level, dropPos.x, dropPos.y, dropPos.z, stack);
@@ -93,25 +102,25 @@ public class MadExplosion {
                 0.0
         );
 
-        enqueueCraterTask(level, source, center, exactRadius, initialDrops, dropPos);
+        enqueueCraterTask(level, source, center, radius, initialDrops, dropPos);
 
-        propagateExplosion(level, source, center, exactRadius);
+        propagateExplosion(level, source, center, radius);
     }
 
-    public static void enqueueCraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float exactRadius) {
-        enqueueCraterTask(level, source, center, exactRadius, List.of(), Vec3.atCenterOf(center));
+    public static void enqueueCraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float radius) {
+        enqueueCraterTask(level, source, center, radius, List.of(), Vec3.atCenterOf(center));
     }
 
     public static void enqueueCraterTask(
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float exactRadius,
+            float radius,
             List<ItemStack> initialDrops,
             Vec3 dropPos
     ) {
         boolean isShipyard = SableCompanion.INSTANCE.isInPlotGrid(level, center);
-        float finalRadius = isShipyard ? Math.min(exactRadius, 128.0f) : exactRadius;
+        float finalRadius = isShipyard ? Math.min(radius, 128.0f) : radius;
 
         int intRadius = (int) Math.ceil(finalRadius);
         int minChunkX = (center.getX() - intRadius) >> 4;
@@ -127,7 +136,8 @@ public class MadExplosion {
                 double dx = ((cx << 4) + 8) - center.getX();
                 double dz = ((cz << 4) + 8) - center.getZ();
                 if (dx * dx + dz * dz <= maxDistCheckSq) {
-                    chunks.add(new ChunkPos(cx, cz));
+                    ChunkPos cp = new ChunkPos(cx, cz);
+                    chunks.add(cp);
                 }
             }
         }
@@ -138,7 +148,14 @@ public class MadExplosion {
             return dx * dx + dz * dz;
         }));
 
-        CraterTask task = new CraterTask(level, source, center, finalRadius, isShipyard, new ArrayDeque<>(chunks));
+        CraterTask task = new CraterTask(level, source, center, finalRadius, isShipyard, chunks);
+
+        for (ChunkPos cp : chunks) {
+            level.getChunkSource().addRegionTicket(CRATER_LIGHT_TICKET, cp, 2, cp);
+            task.ticketedChunks.add(cp);
+            task.frozenChunks.add(cp);
+            CraterChunkFreezer.freezeChunk(cp);
+        }
 
         if (!initialDrops.isEmpty()) {
             Vec3 globalDropVec = SableCompanion.INSTANCE.projectOutOfSubLevel(level, (Position) dropPos);
@@ -154,109 +171,156 @@ public class MadExplosion {
         TASKS.add(task);
     }
 
-    private static void propagateExplosion(ServerLevel level, @Nullable Entity source, BlockPos center, float exactRadius) {
+    private static void propagateExplosion(ServerLevel level, @Nullable Entity source, BlockPos center, float radius) {
         if (SableCompanion.INSTANCE.isInPlotGrid(level, center)) {
             Vec3 globalVec = SableCompanion.INSTANCE.projectOutOfSubLevel(level, (Position) Vec3.atCenterOf(center));
-            enqueueCraterTask(level, source, BlockPos.containing(globalVec), exactRadius);
+            enqueueCraterTask(level, source, BlockPos.containing(globalVec), radius);
             return;
         }
 
         BoundingBox3d searchBox = new BoundingBox3d(
-                center.getX() - exactRadius, center.getY() - exactRadius, center.getZ() - exactRadius,
-                center.getX() + exactRadius, center.getY() + exactRadius, center.getZ() + exactRadius
+                center.getX() - radius, center.getY() - radius, center.getZ() - radius,
+                center.getX() + radius, center.getY() + radius, center.getZ() + radius
         );
 
         Vec3 globalCenterVec = Vec3.atCenterOf(center);
 
         for (SubLevelAccess hitShip : SableCompanion.INSTANCE.getAllIntersecting(level, searchBox)) {
             Vec3 shipLocalVec = hitShip.logicalPose().transformPositionInverse(globalCenterVec);
-            enqueueCraterTask(level, source, BlockPos.containing(shipLocalVec), exactRadius);
+            enqueueCraterTask(level, source, BlockPos.containing(shipLocalVec), radius);
         }
     }
 
     @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
         if (TASKS.isEmpty()) return;
-
         CraterTask task = TASKS.peek();
 
-        if (!task.chunks.isEmpty()) {
-            int chunksPerTick = Math.clamp((int) (task.radius / 25), 8, 24);
-            int shipyardBudget = 200;
-
-            for (int i = 0; i < chunksPerTick && !task.chunks.isEmpty(); i++) {
-                ChunkPos cp = task.chunks.poll();
-
-                int changed = processChunk(task, cp, shipyardBudget);
-                shipyardBudget -= changed;
-
-                if (task.isShipyard && shipyardBudget <= 0) {
-                    break;
+        switch (task.phase) {
+            case SCAN -> {
+                int chunksPerTick = Math.clamp((int) (task.radius / 20), 12, 32);
+                for (int i = 0; i < chunksPerTick && !task.scanQueue.isEmpty(); i++) {
+                    scanChunk(task, task.scanQueue.poll());
+                }
+                if (task.scanQueue.isEmpty()) {
+                    task.applyQueue.addAll(task.blocksToRemove.keySet());
+                    task.phase = CraterPhase.APPLY;
                 }
             }
-            return;
-        }
 
+            case APPLY -> {
+                int chunksPerTick = task.isShipyard ? 8 : 32;
+                int shipyardBudget = 250;
 
-        if (!task.bordersWokenUp) {
-            BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
-            for (long packedPos : task.borderPositions) {
-                mutablePos.set(packedPos);
-                wakeUpAllNeighbors(task.level, mutablePos.getX(), mutablePos.getY(), mutablePos.getZ());
-            }
-            task.borderPositions.clear();
-            task.bordersWokenUp = true;
-        }
+                for (int i = 0; i < chunksPerTick && !task.applyQueue.isEmpty(); i++) {
+                    ChunkPos cp = task.applyQueue.poll();
+                    int changed = applyChunk(task, cp, shipyardBudget);
+                    shipyardBudget -= changed;
 
-        if (task.finishDelayTicks > 0) {
-            task.finishDelayTicks--;
-            return;
-        }
+                    if (task.isShipyard && shipyardBudget <= 0) break;
+                }
 
-        if (task.level.getChunkSource().getLightEngine().hasLightWork() && task.maxFinishDelayTicks > 0) {
-            task.maxFinishDelayTicks--;
-            return;
-        }
-
-        for (ChunkPos cp : task.modifiedChunks) {
-            LevelChunk readyChunk = task.level.getChunk(cp.x, cp.z);
-            ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(
-                    readyChunk, task.level.getLightEngine(), null, null
-            );
-            for (ServerPlayer player : task.level.players()) {
-                if (player.getChunkTrackingView().contains(cp)) {
-                    player.connection.send(packet);
+                if (task.applyQueue.isEmpty()) {
+                    task.phase = CraterPhase.WAKE_AND_RELIGHT;
                 }
             }
-        }
 
-        for (DroppedItem item : task.fallingItems) {
-            item.drop(task.level);
-        }
-        task.fallingItems.clear();
+            case WAKE_AND_RELIGHT -> {
+                BlockPos.MutableBlockPos cleanPos = new BlockPos.MutableBlockPos();
+                for (var entry : task.blocksToRemove.entrySet()) {
+                    ChunkPos cp = entry.getKey();
+                    LongArrayList targets = entry.getValue();
+                    LevelChunk chunk = task.level.getChunkSource().getChunkNow(cp.x, cp.z);
+                    if (chunk == null) continue;
 
-        TASKS.poll();
+                    for (int i = 0; i < targets.size(); i++) {
+                        cleanPos.set(targets.getLong(i));
+                        if (!chunk.getBlockState(cleanPos).isAir()) {
+                            LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(cleanPos.getY()));
+                            section.setBlockState(cleanPos.getX() & 15, cleanPos.getY() & 15, cleanPos.getZ() & 15, AIR, false);
+                        }
+                    }
+                }
+                task.blocksToRemove.clear();
+                BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
+                for (int i = 0; i < task.borderPositions.size(); i++) {
+                    mutablePos.set(task.borderPositions.getLong(i));
+                    wakeUpAllNeighbors(task.level, mutablePos.getX(), mutablePos.getY(), mutablePos.getZ());
+                }
+                task.borderPositions.clear();
+
+                relightModifiedArea(task);
+
+                for (ChunkPos cp : task.frozenChunks) {
+                    CraterChunkFreezer.unfreezeChunk(cp);
+                }
+                task.frozenChunks.clear();
+
+                task.phase = CraterPhase.WAIT_AND_SYNC;
+            }
+
+            case WAIT_AND_SYNC -> {
+                if (task.finishDelayTicks > 0) {
+                    task.finishDelayTicks--;
+                    return;
+                }
+                if (task.level.getChunkSource().getLightEngine().hasLightWork() && task.maxFinishDelayTicks > 0) {
+                    task.maxFinishDelayTicks--;
+                    return;
+                }
+
+                for (ChunkPos cp : task.modifiedChunks) {
+                    LevelChunk readyChunk = task.level.getChunkSource().getChunkNow(cp.x, cp.z);
+                    if (readyChunk == null) continue;
+                    readyChunk.setLightCorrect(true);
+
+                    ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(
+                            readyChunk, task.level.getLightEngine(), null, null
+                    );
+                    for (ServerPlayer player : task.level.players()) {
+                        if (player.getChunkTrackingView().contains(cp)) {
+                            player.connection.send(packet);
+                        }
+                    }
+                }
+
+                for (ChunkPos cp : task.ticketedChunks) {
+                    task.level.getChunkSource().removeRegionTicket(CRATER_LIGHT_TICKET, cp, 2, cp);
+                }
+                task.ticketedChunks.clear();
+
+                for (DroppedItem item : task.fallingItems) {
+                    item.drop(task.level);
+                }
+                task.fallingItems.clear();
+
+                TASKS.poll();
+            }
+        }
     }
 
+    @SubscribeEvent
+    public static void onServerStopping(ServerStoppingEvent event) {
+        TASKS.clear();
+        CraterChunkFreezer.FROZEN_CHUNKS.clear();
+    }
 
-    private static int processChunk(CraterTask task, ChunkPos cp, int remainingBudget) {
+    private static void scanChunk(CraterTask task, ChunkPos cp) {
         ServerLevel level = task.level;
         BlockPos center = task.center;
         float radius = task.radius;
 
-        int shipyardBlocksChanged = 0;
-
         damageEntitiesInChunk(level, task.source, cp, center, radius);
-
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
         LevelChunk chunk = level.getChunk(cp.x, cp.z);
         LevelChunkSection[] sections = chunk.getSections();
         int minBuildY = level.getMinBuildHeight();
         double rSq = (double) radius * radius;
-
         double hardBlockRSq = (radius * 0.25) * (radius * 0.25);
-        boolean modified = false;
+
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        LongArrayList chunkTargets = new LongArrayList();
+        List<DroppedItem> rawBlockDrops = new ArrayList<>();
 
         for (int secIdx = 0; secIdx < sections.length; secIdx++) {
             LevelChunkSection section = sections[secIdx];
@@ -283,40 +347,47 @@ public class MadExplosion {
                         double distSq = dxSq + dySq + dz * dz;
 
                         double noise = getCraterNoise(worldX, worldY, worldZ);
-                        if (distSq <= rSq * (1.0 + noise)) {
-                            BlockState state = section.getBlockState(x, y, z);
-                            if (state.isAir()) continue;
+                        double effectiveRSq = rSq * (1.0 + noise);
+                        if (distSq > effectiveRSq) continue;
 
-                            if (state.getDestroySpeed(level, BlockPos.ZERO) < 0) continue;
+                        BlockState state = section.getBlockState(x, y, z);
+                        if (state.isAir()) continue;
 
-                            float resistance = state.getBlock().getExplosionResistance();
-                            if (resistance > 100.0f && distSq > hardBlockRSq * (1.0 + noise)) {
-                                continue;
+                        pos.set(worldX, worldY, worldZ);
+                        if (state.getDestroySpeed(level, pos) < 0) {
+                            if (!state.is(Blocks.BEDROCK)) {
+                                task.borderPositions.add(pos.asLong());
                             }
+                            continue;
+                        }
 
-                            pos.set(worldX, worldY, worldZ);
+                        float resistance = state.getBlock().getExplosionResistance();
+                        if (resistance > 100.0f && distSq > hardBlockRSq * (1.0 + noise)) {
+                            task.borderPositions.add(pos.asLong());
+                            continue;
+                        }
 
-                            if (task.isShipyard) {
-                                if (shipyardBlocksChanged >= remainingBudget) {
-                                    task.chunks.add(cp);
-                                    return shipyardBlocksChanged;
+                        long packedPos = pos.asLong();
+                        chunkTargets.add(packedPos);
+
+                        if (state.getLightEmission(level, pos) > 0) {
+                            task.lightSourcesToRemove.add(packedPos);
+                        }
+
+                        double innerRadius = Math.sqrt(effectiveRSq) - 1.5;
+                        if (distSq >= innerRadius * innerRadius) {
+                            task.borderPositions.add(packedPos);
+
+                            BlockEntity be = level.getBlockEntity(pos);
+                            LootParams.Builder lootBuilder = getLootBuilder(
+                                    level, be, pos, (float) Math.sqrt(effectiveRSq), (float) Math.sqrt(distSq)
+                            );
+                            List<ItemStack> stacks = state.getDrops(lootBuilder);
+                            if (!stacks.isEmpty()) {
+                                Vec3 dropVec = SableCompanion.INSTANCE.projectOutOfSubLevel(level, (Position) Vec3.atCenterOf(pos));
+                                for (ItemStack stack : stacks) {
+                                    rawBlockDrops.add(new DroppedItem(BlockPos.containing(dropVec), stack));
                                 }
-
-                                extractInventoryIfNeeded(task, level, pos, true);
-
-                                level.setBlock(pos, AIR, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
-                                shipyardBlocksChanged++;
-                            } else {
-                                extractInventoryIfNeeded(task, level, pos, false);
-                                section.setBlockState(x, y, z, AIR, false);
-                                modified = true;
-                            }
-
-                            double effectiveRSq = rSq * (1.0 + noise);
-                            double innerRadius = Math.sqrt(effectiveRSq) - 1.5;
-
-                            if (distSq >= innerRadius * innerRadius) {
-                                task.borderPositions.add(BlockPos.asLong(worldX, worldY, worldZ));
                             }
                         }
                     }
@@ -324,27 +395,109 @@ public class MadExplosion {
             }
         }
 
-        if (modified) {
-            chunk.setUnsaved(true);
-            Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
+        if (!rawBlockDrops.isEmpty()) {
+            task.fallingItems.addAll(fastMergeDrops(rawBlockDrops));
+        }
 
-            LevelChunkSection[] updatedSections = chunk.getSections();
-            for (int i = 0; i < updatedSections.length; i++) {
-                boolean isEmpty = updatedSections[i] == null || updatedSections[i].hasOnlyAir();
-                level.getLightEngine().updateSectionStatus(
-                        net.minecraft.core.SectionPos.of(cp, chunk.getSectionYFromSectionIndex(i)),
-                        isEmpty
-                );
+        if (!chunkTargets.isEmpty()) {
+            task.blocksToRemove.put(cp, chunkTargets);
+        }
+    }
+
+    private static int applyChunk(CraterTask task, ChunkPos cp, int remainingBudget) {
+        LongArrayList targets = task.blocksToRemove.get(cp);
+        if (targets == null || targets.isEmpty()) return 0;
+
+        ServerLevel level = task.level;
+        LevelChunk chunk = level.getChunk(cp.x, cp.z);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int changed = 0;
+
+        for (int i = 0; i < targets.size(); i++) {
+            if (task.isShipyard && changed >= remainingBudget) {
+                LongArrayList remaining = new LongArrayList(targets.subList(i, targets.size()));
+                task.blocksToRemove.put(cp, remaining);
+                task.applyQueue.add(cp);
+                return changed;
             }
 
-            chunk.initializeLightSources();
-            level.getLightEngine().setLightEnabled(cp, true);
-            ((net.minecraft.server.level.ThreadedLevelLightEngine) level.getLightEngine()).lightChunk(chunk, false);
+            pos.set(targets.getLong(i));
+            BlockState state = chunk.getBlockState(pos);
+            if (state.isAir()) continue;
 
+            if (task.isShipyard) {
+                extractInventoryIfNeeded(task, level, pos, true);
+                level.setBlock(pos, AIR, Block.UPDATE_CLIENTS);
+                changed++;
+            } else {
+                extractInventoryIfNeeded(task, level, pos, false);
+                if (state.hasBlockEntity()) {
+                    level.removeBlockEntity(pos);
+                }
+                LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(pos.getY()));
+                section.setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, AIR, false);
+            }
+        }
+
+        if (!task.isShipyard) {
+            chunk.setUnsaved(true);
+            Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
             task.modifiedChunks.add(cp);
         }
 
-        return shipyardBlocksChanged;
+        return changed;
+    }
+
+    private static void relightModifiedArea(CraterTask task) {
+        if (task.modifiedChunks.isEmpty()) return;
+
+        ThreadedLevelLightEngine lightEngine = task.level.getChunkSource().getLightEngine();
+
+        BlockPos.MutableBlockPos lightPos = new BlockPos.MutableBlockPos();
+        for (int i = 0; i < task.lightSourcesToRemove.size(); i++) {
+            lightPos.set(task.lightSourcesToRemove.getLong(i));
+            lightEngine.checkBlock(lightPos);
+        }
+        task.lightSourcesToRemove.clear();
+
+        Set<ChunkPos> chunksToRelight = new HashSet<>(task.modifiedChunks);
+        for (ChunkPos cp : task.modifiedChunks) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    chunksToRelight.add(new ChunkPos(cp.x + dx, cp.z + dz));
+                }
+            }
+        }
+
+        for (ChunkPos cp : chunksToRelight) {
+            LevelChunk chunk = task.level.getChunkSource().getChunkNow(cp.x, cp.z);
+            if (chunk == null) continue;
+
+            Heightmap.primeHeightmaps(chunk, EnumSet.allOf(Heightmap.Types.class));
+
+            chunk.setLightCorrect(false);
+            LevelChunkSection[] sections = chunk.getSections();
+            for (int i = 0; i < sections.length; i++) {
+                boolean isEmpty = sections[i] == null || sections[i].hasOnlyAir();
+                lightEngine.updateSectionStatus(SectionPos.of(cp, chunk.getSectionYFromSectionIndex(i)), isEmpty);
+            }
+
+            lightEngine.retainData(cp, false);
+            chunk.initializeLightSources();
+            lightEngine.setLightEnabled(cp, true);
+
+            lightEngine.lightChunk(chunk, false).thenRun(() -> {
+                task.level.getServer().execute(() -> {
+                    chunk.setUnsaved(true);
+                    ClientboundLightUpdatePacket packet = new ClientboundLightUpdatePacket(cp, lightEngine, null, null);
+                    task.level.getChunkSource().chunkMap.getPlayers(cp, false).forEach(player -> {
+                        player.connection.send(packet);
+                    });
+                });
+            });
+        }
+
+        task.modifiedChunks.addAll(chunksToRelight);
     }
 
     private static void extractInventoryIfNeeded(CraterTask task, ServerLevel level, BlockPos.MutableBlockPos pos, boolean isShipyard) {
@@ -387,6 +540,11 @@ public class MadExplosion {
             BlockState neighborState = level.getBlockState(neighborPos);
             if (neighborState.isAir()) continue;
 
+            net.minecraft.world.level.material.FluidState fluidState = neighborState.getFluidState();
+            if (!fluidState.isEmpty()) {
+                level.scheduleTick(neighborPos, fluidState.getType(), fluidState.getType().getTickDelay(level));
+            }
+
             if (!neighborState.canSurvive(level, neighborPos)) {
                 level.destroyBlock(neighborPos, false);
             } else {
@@ -398,7 +556,13 @@ public class MadExplosion {
         }
     }
 
-    private static void damageEntitiesInChunk(ServerLevel level, @Nullable Entity source, ChunkPos cp, BlockPos center, float radius) {
+    private static void damageEntitiesInChunk(
+            ServerLevel level,
+            @Nullable Entity source,
+            ChunkPos cp,
+            BlockPos center,
+            float radius
+    ) {
         Vec3 chunkCenterGlobal = SableCompanion.INSTANCE.projectOutOfSubLevel(
                 level, (Position) new Vec3(cp.getMiddleBlockX(), center.getY(), cp.getMiddleBlockZ())
         );
@@ -408,6 +572,7 @@ public class MadExplosion {
         );
 
         List<Entity> entities = level.getEntitiesOfClass(Entity.class, chunkBox);
+        if (entities.isEmpty()) return;
 
         Vec3 centerVec = SableCompanion.INSTANCE.projectOutOfSubLevel(
                 level,
@@ -422,7 +587,6 @@ public class MadExplosion {
             double dist = entity.position().distanceTo(centerVec);
             if (dist <= radius) {
                 double impact = 1.0 - (dist / radius);
-
                 float damage = (float) (maxDamage * impact * impact);
 
                 if (damage >= 1.0f) {
@@ -439,37 +603,105 @@ public class MadExplosion {
         }
     }
 
+
+    private static LootParams.Builder getLootBuilder(
+            ServerLevel level,
+            BlockEntity be,
+            BlockPos pos,
+            double currentRadius,
+            double explosionRadius
+    ) {
+        LootParams.Builder lootBuilder = new LootParams.Builder(level)
+                .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(pos))
+                .withParameter(LootContextParams.TOOL, ItemStack.EMPTY)
+                .withOptionalParameter(LootContextParams.BLOCK_ENTITY, be);
+
+        float chance = Math.max(1.0f, (float) (explosionRadius - currentRadius));
+
+        lootBuilder.withOptionalParameter(LootContextParams.EXPLOSION_RADIUS, chance);
+
+        return lootBuilder;
+    }
+
+    public static List<DroppedItem> fastMergeDrops(List<DroppedItem> rawDrops) {
+        Map<MergeKey, List<DroppedItem>> buckets = new HashMap<>();
+        List<DroppedItem> result = new ArrayList<>();
+
+        for (DroppedItem incoming : rawDrops) {
+            ItemStack inStack = incoming.stack();
+            if (inStack.isEmpty()) continue;
+
+            BlockPos p = incoming.pos();
+            MergeKey key = new MergeKey(p.getX() >> 4, p.getY() >> 4, p.getZ() >> 4, inStack.getItem());
+            List<DroppedItem> list = buckets.computeIfAbsent(key, k -> new ArrayList<>());
+
+            for (DroppedItem existing : list) {
+                ItemStack exStack = existing.stack();
+                if (exStack.getCount() < exStack.getMaxStackSize() && ItemStack.isSameItemSameComponents(exStack, inStack)) {
+                    int space = exStack.getMaxStackSize() - exStack.getCount();
+                    int move = Math.min(space, inStack.getCount());
+                    exStack.grow(move);
+                    inStack.shrink(move);
+                    if (inStack.isEmpty()) break;
+                }
+            }
+
+            if (!inStack.isEmpty()) {
+                list.add(incoming);
+                result.add(incoming);
+            }
+        }
+        return result;
+    }
+
     private static double getCraterNoise(int x, int y, int z) {
         int hash = (x * 374761393) ^ (y * 668265263) ^ (z * 2147483647);
         hash = (hash ^ (hash >> 13)) * 1274126177;
         return ((hash & 0xFFFF) / 65535.0 - 0.5) * 0.16;
     }
 
-    private static class CraterTask {
-        final ServerLevel level;
-        final @Nullable Entity source;
-        final BlockPos center;
-        final float radius;
-        final Queue<ChunkPos> chunks;
-        final List<ChunkPos> modifiedChunks = new ArrayList<>();
-        final boolean isShipyard;
+    public enum CraterPhase {
+        SCAN,
+        APPLY,
+        WAKE_AND_RELIGHT,
+        WAIT_AND_SYNC
+    }
 
-        int finishDelayTicks = 8;
-        int maxFinishDelayTicks = 60;
+    public static class CraterTask {
+        public final ServerLevel level;
+        public final @Nullable Entity source;
+        public final BlockPos center;
+        public final float radius;
+        public final boolean isShipyard;
 
+        public CraterPhase phase = CraterPhase.SCAN;
+
+        public final Queue<ChunkPos> scanQueue = new ArrayDeque<>();
+        public final Queue<ChunkPos> applyQueue = new ArrayDeque<>();
+
+        public final Map<ChunkPos, LongArrayList> blocksToRemove = new HashMap<>();
+        public final LongArrayList borderPositions = new LongArrayList();
+        public final LongArrayList lightSourcesToRemove = new LongArrayList();
         public final List<DroppedItem> fallingItems = new ArrayList<>();
+        public final Set<ChunkPos> modifiedChunks = new HashSet<>();
+        public final List<ChunkPos> ticketedChunks = new ArrayList<>();
 
-        public final it.unimi.dsi.fastutil.longs.LongList borderPositions = new it.unimi.dsi.fastutil.longs.LongArrayList();
-        public boolean bordersWokenUp = false;
+        public final List<ChunkPos> frozenChunks = new ArrayList<>();
 
-        CraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float radius, boolean isShipyard, Queue<ChunkPos> chunks) {
+        public int finishDelayTicks;
+        public int maxFinishDelayTicks;
+
+        public CraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float radius, boolean isShipyard, List<ChunkPos> chunks) {
             this.level = level;
             this.source = source;
             this.center = center;
-            this.chunks = chunks;
             this.isShipyard = isShipyard;
+            this.scanQueue.addAll(chunks);
 
             this.radius = this.isShipyard ? Math.min(radius, 128.f) : radius;
+
+            this.finishDelayTicks = Math.clamp((int) (this.radius / 4.0f), 10, 40);
+            this.maxFinishDelayTicks = 60;
         }
     }
 
@@ -489,4 +721,6 @@ public class MadExplosion {
             }
         }
     }
+
+    private record MergeKey(int secX, int secY, int secZ, Item item) {}
 }
