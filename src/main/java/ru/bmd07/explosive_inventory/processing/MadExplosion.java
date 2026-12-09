@@ -13,6 +13,11 @@ import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.server.level.*;
 import net.minecraft.world.Containers;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
@@ -36,6 +41,7 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.jetbrains.annotations.Nullable;
+import ru.bmd07.explosive_api.internal.GunpowderCounter;
 import ru.bmd07.explosive_inventory.Config;
 import ru.bmd07.explosive_inventory.Explosive_inventory;
 
@@ -310,7 +316,7 @@ public class MadExplosion {
         BlockPos center = task.center;
         float radius = task.radius;
 
-        damageEntitiesInChunk(level, task.source, cp, center, radius);
+        damageEntitiesInChunk(level, task.source, cp, center, radius, task);
 
         LevelChunk chunk = level.getChunk(cp.x, cp.z);
         LevelChunkSection[] sections = chunk.getSections();
@@ -561,7 +567,8 @@ public class MadExplosion {
             @Nullable Entity source,
             ChunkPos cp,
             BlockPos center,
-            float radius
+            float radius,
+            CraterTask task
     ) {
         Vec3 chunkCenterGlobal = SableCompanion.INSTANCE.projectOutOfSubLevel(
                 level, (Position) new Vec3(cp.getMiddleBlockX(), center.getY(), cp.getMiddleBlockZ())
@@ -582,10 +589,36 @@ public class MadExplosion {
         float maxDamage = radius * 2.5f;
 
         for (Entity entity : entities) {
+            if (entity instanceof ItemEntity && !(entity.tickCount > 20)) continue;
             if (entity.ignoreExplosion(null)) continue;
 
             double dist = entity.position().distanceTo(centerVec);
             if (dist <= radius) {
+                if (entity instanceof LivingEntity living && !(entity instanceof Player) && !(entity instanceof Mob)) {
+                    IItemHandler handler = entity.getCapability(Capabilities.ItemHandler.ENTITY, null);
+                    if (handler != null) {
+                        for (int i = 0; i < handler.getSlots(); i++) {
+                            ItemStack stack = handler.getStackInSlot(i);
+                            if (!stack.isEmpty()) {
+                                if (!handler.extractItem(i, stack.getCount(), true).isEmpty()) {
+                                    ItemStack extracted = handler.extractItem(i, stack.getCount(), false);
+                                    if (!extracted.isEmpty()) {
+                                        task.fallingItems.add(new DroppedItem(entity.blockPosition(), extracted));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (EquipmentSlot slot : EquipmentSlot.values()) {
+                            ItemStack stack = living.getItemBySlot(slot);
+                            if (!stack.isEmpty()) {
+                                task.fallingItems.add(new DroppedItem(living.blockPosition(), stack.copy()));
+                                living.setItemSlot(slot, ItemStack.EMPTY);
+                            }
+                        }
+                    }
+                }
+
                 double impact = 1.0 - (dist / radius);
                 float damage = (float) (maxDamage * impact * impact);
 
@@ -602,7 +635,6 @@ public class MadExplosion {
             }
         }
     }
-
 
     private static LootParams.Builder getLootBuilder(
             ServerLevel level,
