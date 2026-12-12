@@ -41,7 +41,6 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.jetbrains.annotations.Nullable;
-import ru.bmd07.explosive_api.internal.GunpowderCounter;
 import ru.bmd07.explosive_inventory.Config;
 import ru.bmd07.explosive_inventory.Explosive_inventory;
 
@@ -62,9 +61,7 @@ public class MadExplosion {
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float volume,
-            List<ItemStack> initialDrops,
-            Vec3 dropPos
+            float volume
     ) {
         if (volume < 1) return;
 
@@ -86,9 +83,6 @@ public class MadExplosion {
                 source.invulnerableTime = 0;
                 source.hurt(level.damageSources().explosion(null, null), radius * 2.0f);
             }
-            for (ItemStack stack : initialDrops) {
-                Containers.dropItemStack(level, dropPos.x, dropPos.y, dropPos.z, stack);
-            }
             return;
         }
 
@@ -108,22 +102,16 @@ public class MadExplosion {
                 0.0
         );
 
-        enqueueCraterTask(level, source, center, radius, initialDrops, dropPos);
+        enqueueCraterTask(level, source, center, radius);
 
         propagateExplosion(level, source, center, radius);
-    }
-
-    public static void enqueueCraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float radius) {
-        enqueueCraterTask(level, source, center, radius, List.of(), Vec3.atCenterOf(center));
     }
 
     public static void enqueueCraterTask(
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float radius,
-            List<ItemStack> initialDrops,
-            Vec3 dropPos
+            float radius
     ) {
         boolean isShipyard = SableCompanion.INSTANCE.isInPlotGrid(level, center);
         float finalRadius = isShipyard ? Math.min(radius, 128.0f) : radius;
@@ -161,17 +149,6 @@ public class MadExplosion {
             task.ticketedChunks.add(cp);
             task.frozenChunks.add(cp);
             CraterChunkFreezer.freezeChunk(cp);
-        }
-
-        if (!initialDrops.isEmpty()) {
-            Vec3 globalDropVec = SableCompanion.INSTANCE.projectOutOfSubLevel(level, (Position) dropPos);
-            BlockPos safeDropPos = BlockPos.containing(globalDropVec);
-
-            for (ItemStack stack : initialDrops) {
-                if (!stack.isEmpty()) {
-                    task.fallingItems.add(new DroppedItem(safeDropPos, stack));
-                }
-            }
         }
 
         TASKS.add(task);

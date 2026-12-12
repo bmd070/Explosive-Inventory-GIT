@@ -154,7 +154,6 @@ public class ExplosiveHandler {
 
         float volume = (float) gPower;
 
-        List<ItemStack> dropsToPass = keepPlayerItems ? List.of() : itemsToDrop;
-        MadExplosion.explode(level, sourceEntity, explosionPos, volume, dropsToPass, dropPos);
+        MadExplosion.explode(level, sourceEntity, explosionPos, volume);
     }
 }
