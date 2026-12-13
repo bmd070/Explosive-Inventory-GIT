@@ -61,7 +61,9 @@ public class MadExplosion {
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float volume
+            float volume,
+            List<ItemStack> itemsToDrop,
+            Vec3 dropPos
     ) {
         if (volume < 1) return;
 
@@ -83,6 +85,9 @@ public class MadExplosion {
                 source.invulnerableTime = 0;
                 source.hurt(level.damageSources().explosion(null, null), radius * 2.0f);
             }
+            for (ItemStack stack : itemsToDrop) {
+                Containers.dropItemStack(level, dropPos.x, dropPos.y, dropPos.z, stack);
+            }
             return;
         }
 
@@ -102,16 +107,22 @@ public class MadExplosion {
                 0.0
         );
 
-        enqueueCraterTask(level, source, center, radius);
+        enqueueCraterTask(level, source, center, radius, itemsToDrop, dropPos);
 
         propagateExplosion(level, source, center, radius);
+    }
+
+    public static void enqueueCraterTask(ServerLevel level, @Nullable Entity source, BlockPos center, float radius) {
+        enqueueCraterTask(level, source, center, radius, List.of(), Vec3.atCenterOf(center));
     }
 
     public static void enqueueCraterTask(
             ServerLevel level,
             @Nullable Entity source,
             BlockPos center,
-            float radius
+            float radius,
+            List<ItemStack> itemsToDrop,
+            Vec3 dropPos
     ) {
         boolean isShipyard = SableCompanion.INSTANCE.isInPlotGrid(level, center);
         float finalRadius = isShipyard ? Math.min(radius, 128.0f) : radius;
@@ -149,6 +160,17 @@ public class MadExplosion {
             task.ticketedChunks.add(cp);
             task.frozenChunks.add(cp);
             CraterChunkFreezer.freezeChunk(cp);
+        }
+
+        if (!itemsToDrop.isEmpty()) {
+            Vec3 globalDropVec = SableCompanion.INSTANCE.projectOutOfSubLevel(level, (Position) dropPos);
+            BlockPos safeDropPos = BlockPos.containing(globalDropVec);
+
+            for (ItemStack stack : itemsToDrop) {
+                if (!stack.isEmpty()) {
+                    task.fallingItems.add(new DroppedItem(safeDropPos, stack));
+                }
+            }
         }
 
         TASKS.add(task);

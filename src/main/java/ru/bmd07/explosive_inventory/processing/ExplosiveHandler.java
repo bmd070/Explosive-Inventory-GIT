@@ -117,7 +117,9 @@ public class ExplosiveHandler {
         boolean keepPlayerItems = isPlayer && level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
         Player player = isPlayer ? (Player) sourceEntity : null;
 
-        boolean blocked = isPlayer && (player.isSpectator() || player.isCreative() || !player.mayBuild());
+        boolean blocked = isPlayer && (player.isSpectator() || player.isCreative() || !player.mayBuild() || keepPlayerItems);
+
+        boolean isLivingEntity = sourceEntity instanceof LivingEntity;
 
         if (blocked) return;
 
@@ -135,7 +137,7 @@ public class ExplosiveHandler {
                 double power = GunpowderCounter.getExplosivePower(simulatedExtract);
                 if (power > 0) {
                     gPower += power * simulatedExtract.getCount();
-                } else if (!keepPlayerItems) {
+                } else if (!isLivingEntity) {
                     itemsToDrop.add(simulatedExtract.copy());
                 }
             }
@@ -154,6 +156,6 @@ public class ExplosiveHandler {
 
         float volume = (float) gPower;
 
-        MadExplosion.explode(level, sourceEntity, explosionPos, volume);
+        MadExplosion.explode(level, sourceEntity, explosionPos, volume, itemsToDrop, dropPos);
     }
 }
